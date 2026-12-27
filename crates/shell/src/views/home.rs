@@ -120,6 +120,7 @@ pub fn draw(ui: &mut Ui) {
             .map(|t| {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
+                    Tab::Todo if st.todoist.remote() => (tr("To do"), st.todoist.data().counts().1),
                     Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
                 };
@@ -131,7 +132,16 @@ pub fn draw(ui: &mut Ui) {
         let mut list = a.cut_top(LIST);
         a.cut_top(10.0);
         if on == Tab::Todo {
-            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
+            let mut field = list.cut_bottom(36.0);
+            destination(ui, &mut field, &st.todoist, Act::TodoAccount(crate::account::Manage::Toggle));
+            if st.todoist.remote() && st.edit_task.is_some() {
+                ui.icon_button(field.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Cancel"), Act::EditTask(None));
+                ui.icon_button(field.cut_right(30.0).center(26.0, 26.0), g::CHECK, tr("Save"), Act::Submit(Field::RenameTask));
+                ui.field(field, Field::RenameTask, tr("Edit task"), Some(g::EDIT), 13.0);
+            } else {
+                let f = if st.todoist.remote() { Field::Todoist } else { Field::Todo };
+                ui.field(field, f, tr("Add a to-do"), Some(g::ADD), 13.0);
+            }
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
@@ -285,6 +295,7 @@ fn timer(ui: &mut Ui, r: Rect) {
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
+        Tab::Todo if st.todoist.remote() => st.todoist.data().counts().0,
         Tab::Todo => st.todos.len(),
         Tab::Notes => st.notes.len(),
     }
@@ -304,6 +315,62 @@ pub fn ago(st: &State, utc: i64) -> String {
         3600..=86399 => format!("{} {}", s / 3600, tr("h")),
         _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days"),
     }
+}
+
+fn task_box(ui: &mut Ui, mut r: Rect, text: &str, done: bool, action: Act, id: Option<&str>) {
+    let c = ui.c;
+    let hit = rect(r.x, r.y + 1.0, r.w, r.h - 2.0);
+    if !matches!(action, Act::None) {
+        let s = ui.spot(hit, text, 10.0, action);
+        s.role = Role::Toggle(done);
+        s.target = id.map(str::to_owned);
+    }
+    r.cut_left(8.0);
+    let b = r.cut_left(20.0).center(18.0, 18.0);
+    if done {
+        ui.p.fill(b, 6.0, c.accent);
+        ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
+    } else {
+        ui.p.stroke(b, 6.0, 1.6, c.faint);
+    }
+    r.cut_left(10.0);
+    ui.text(text, r, 13.0, 400, if done { c.faint } else { c.text });
+}
+
+fn todoist_row(ui: &mut Ui, mut r: Rect, row: smooth_core::todoist::Row) {
+    let t = std::rc::Rc::new(row.task);
+    let action = if ui.st.edit_task.is_some() {
+        Act::None
+    } else if row.read_only || row.pending {
+        let (icon, label) = if row.conflict {
+            (g::OFFLINE, tr("Changes conflict"))
+        } else if row.deleted {
+            (g::DELETE, tr("Pending changes"))
+        } else if row.pending {
+            (g::CLOCK, tr("Pending changes"))
+        } else {
+            (g::LOCK, tr("Read only"))
+        };
+        let b = ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), icon, label, Act::Open(What::Menu(Menu::TodoReview(t.clone()))));
+        b.target = Some(t.id.clone());
+        b.tip = Some(label.into());
+        b.detail = t.text.clone();
+        Act::None
+    } else {
+        let remove = ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::Open(What::Menu(Menu::TodoDelete(t.clone()))));
+        remove.target = Some(t.id.clone());
+        remove.detail = t.text.clone();
+        let edit = ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::EDIT, tr("Edit task"), Act::EditTask(Some(t.clone())));
+        edit.target = Some(t.id.clone());
+        edit.detail = t.text.clone();
+        Act::ChangeTask(t.clone(), smooth_core::todoist::Change::Done(!t.done))
+    };
+    if let Some(d) = &t.due {
+        let date = smooth_core::todoist::due_label(d, smooth_platform::util::to_local);
+        let w = (ui.p.measure(&date, 11.0, 400) + 8.0).min(122.0);
+        ui.text(&date, r.cut_right(w), 11.0, 400, ui.c.dim);
+    }
+    task_box(ui, r, &t.text, t.done, action, Some(&t.id));
 }
 
 pub fn body(ui: &mut Ui) {
@@ -341,23 +408,16 @@ pub fn body(ui: &mut Ui) {
             ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
             ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
+        Tab::Todo if st.todoist.remote() => {
+            for row in st.todoist.data().visible() {
+                todoist_row(ui, a.cut_top(h), row);
+            }
+        }
         Tab::Todo => {
             for (i, t) in st.todos.iter().enumerate() {
                 let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                let s = ui.spot(hit, &t.text, 10.0, Act::TodoDone(i));
-                s.role = Role::Toggle(t.done);
-                r.cut_left(8.0);
-                let b = r.cut_left(20.0).center(18.0, 18.0);
-                if t.done {
-                    ui.p.fill(b, 6.0, c.accent);
-                    ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
-                } else {
-                    ui.p.stroke(b, 6.0, 1.6, c.faint);
-                }
-                r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
-                ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
+                task_box(ui, r, &t.text, t.done, Act::TodoDone(i), None);
             }
         }
         Tab::Notes => {

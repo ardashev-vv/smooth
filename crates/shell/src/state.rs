@@ -69,6 +69,8 @@ pub enum Menu {
     /// The languages to choose from.
     Language,
     Stash(u64),
+    TodoDelete(Rc<smooth_core::todoist::Task>),
+    TodoReview(Rc<smooth_core::todoist::Task>),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
 }
@@ -103,6 +105,8 @@ pub enum Tab {
 pub enum Field {
     Search,
     Todo,
+    Todoist,
+    RenameTask,
     Agenda,
     Timer,
     WifiPassword,
@@ -189,6 +193,10 @@ pub enum Act {
     /// Draw on a picture.
     Edit(String),
     TodoDone(usize),
+    TodoAccount(crate::account::Manage),
+    CopyTask(Rc<smooth_core::todoist::Task>),
+    EditTask(Option<Rc<smooth_core::todoist::Task>>),
+    ChangeTask(Rc<smooth_core::todoist::Task>, smooth_core::todoist::Change),
     TodoDelete(usize),
     NoteOpen(u32),
     /// Show a thread of T3 Code.
@@ -403,6 +411,8 @@ pub struct State {
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
+    pub todoist: crate::account::Account<smooth_core::todoist::List>,
+    pub edit_task: Option<Rc<smooth_core::todoist::Task>>,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
@@ -488,6 +498,8 @@ impl State {
             events: vec![],
             own: vec![],
             todos: vec![],
+            todoist: Default::default(),
+            edit_task: None,
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],

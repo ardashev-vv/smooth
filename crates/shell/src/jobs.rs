@@ -50,6 +50,7 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
+    Todoist(Box<crate::account::Reply<smooth_core::todoist::List>>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),

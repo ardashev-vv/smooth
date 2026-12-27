@@ -158,6 +158,7 @@ else talks to the network only once you switch it on:
 |---|---|
 | New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
+| [Todoist](docs/todoist.md) | after you connect, your token and sync requests go directly to Todoist. Only tasks in the project you choose can be changed from Home |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |

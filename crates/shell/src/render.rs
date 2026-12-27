@@ -89,6 +89,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
+        "todoist" | "todoist-settings" | "todoist-edit" => {
+            let mut list = smooth_core::todoist::List::default();
+            list.merge(
+                "demo",
+                &serde_json::json!({"full_sync":true,"sync_token":"demo","items":[
+                    {"id":"1","project_id":"demo","content":"Order the new desk","checked":false,"due":{"date":"2026-12-29T15:00:00"}},
+                    {"id":"2","project_id":"demo","content":"Water the plants","checked":false,"due":{"is_recurring":true}},
+                    {"id":"3","project_id":"demo","content":"Book train tickets","checked":true}
+                ]}),
+            )
+            .ok()?;
+            if name == "todoist-edit" {
+                let t = list.find("1")?.clone();
+                st.drafts.insert(Field::RenameTask, TextBox::new(&t.text));
+                st.field = Some(Field::RenameTask);
+                st.edit_task = Some(std::rc::Rc::new(t));
+            }
+            st.todoist = crate::account::Account::demo(list, "Inbox");
+            st.tab = Tab::Todo;
+            if name == "todoist-settings" {
+                What::Settings(Page::Feeds)
+            } else {
+                What::Home
+            }
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;

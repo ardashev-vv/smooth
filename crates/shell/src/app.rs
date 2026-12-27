@@ -37,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
     Minute,
+    Todoist,
     Second,
     Stats,
     /// Something the pill shows has run out.
@@ -257,6 +258,7 @@ impl App {
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
+        st.todoist = crate::account::Account::load();
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
@@ -348,6 +350,9 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
+        if !a.st.todoist.selected().is_empty() {
+            a.after(Tick::Todoist, 1200);
+        }
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -545,6 +550,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::Todoist => self.todo_account(crate::account::Manage::Poll),
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
@@ -1082,6 +1088,16 @@ impl App {
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);
                 self.dirty |= topic::APPS | topic::STATS;
+            }
+            Msg::Todoist(reply) => {
+                let return_to_settings = st.todoist.prompting;
+                if let Some(ms) = st.todoist.finish(*reply) {
+                    self.later(Tick::Todoist, ms);
+                }
+                if return_to_settings && self.panel().is_none() {
+                    self.open(What::Settings(Page::Feeds), None, None);
+                }
+                self.dirty |= topic::LISTS | topic::VIEW;
             }
             Msg::Recent(v) => {
                 st.recent = v;
@@ -1751,6 +1767,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.st.todoist.confirm = None;
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;

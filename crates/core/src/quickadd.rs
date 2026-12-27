@@ -7,6 +7,8 @@ use crate::i18n::{locales, words, Locale, Words};
 pub struct Entry {
     pub title: String,
     pub day: Date,
+    /// A remote task with no specified date should remain undated.
+    pub explicit_day: bool,
     /// Minutes after midnight. `None` means a thing to do, not an appointment.
     pub minutes: Option<i64>,
 }
@@ -242,7 +244,7 @@ fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
         i += 1;
     }
     let title = words.iter().map(|i| toks[*i]).collect::<Vec<_>>().join(" ").trim_matches([',', ' ']).to_string();
-    (!title.is_empty()).then_some(Entry { title, day: day.unwrap_or(page), minutes })
+    (!title.is_empty()).then_some(Entry { title, day: day.unwrap_or(page), explicit_day: day.is_some(), minutes })
 }
 
 /// The wide letters and signs of a Chinese or Japanese keyboard as ordinary ones.

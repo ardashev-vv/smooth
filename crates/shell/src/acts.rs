@@ -190,6 +190,14 @@ impl App {
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);
             }
+            Act::TodoAccount(cmd) => self.todo_account(cmd),
+            Act::CopyTask(t) => {
+                self.copy(&t.text);
+            }
+            Act::EditTask(t) => self.edit_task(t),
+            Act::ChangeTask(t, change) => {
+                self.change_task(&t, change);
+            }
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;
@@ -533,6 +541,7 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Todoist | Field::RenameTask => self.submit_task(f, &text),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

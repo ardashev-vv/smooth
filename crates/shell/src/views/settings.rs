@@ -486,6 +486,10 @@ fn rows(l: &mut List, p: Page) {
         Page::Feeds => {
             l.section(tr("Sync"));
             l.note(tr("Sync is optional. Only changes in a connected list or calendar are sent to its provider."));
+            l.account(&st.todoist, tr("Project"), tr("Get a token from Todoist settings under Integrations, then Developer."), Act::TodoAccount);
+            if st.todoist.connected() && !st.todoist.selected().is_empty() {
+                l.note(tr("Tasks with a time stay in Todoist."));
+            }
             l.section(tr("Weather"));
             match &cfg.weather.town {
                 Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),

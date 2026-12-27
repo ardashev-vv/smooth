@@ -33,6 +33,16 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
     match m {
+        Menu::TodoReview(t) => {
+            vec![i(QUESTION, &t.text, Act::None), None, i(g::COPY, tr("Copy"), Act::CopyTask(t.clone())), i(g::SETTINGS, tr("Open settings"), Act::Open(What::Settings(Page::Feeds)))]
+        }
+        Menu::TodoDelete(t) => vec![
+            i(QUESTION, &tr("Delete from {}?").replace("{}", "Todoist"), Act::None),
+            i(QUESTION, &t.text, Act::None),
+            None,
+            bad(g::DELETE, tr("Delete"), Act::ChangeTask(t.clone(), smooth_core::todoist::Change::Delete)),
+            i(g::CLOSE, tr("Cancel"), Act::None),
+        ],
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let windows = st.windows_on(id, monitor).len();
