@@ -5,6 +5,7 @@ mod app;
 mod clips;
 mod drop;
 mod guard;
+mod icloud;
 mod icons;
 mod input;
 mod install;

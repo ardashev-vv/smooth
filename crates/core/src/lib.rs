@@ -2,6 +2,7 @@
 pub mod agents;
 pub mod bubble;
 pub mod calc;
+pub mod caldav;
 pub mod codes;
 pub mod config;
 pub mod connected;
@@ -9,6 +10,7 @@ pub mod date;
 pub mod edit;
 pub mod feeds;
 pub mod i18n;
+pub mod icloud;
 pub mod ics;
 pub mod layout;
 pub mod looks;

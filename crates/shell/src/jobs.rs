@@ -54,6 +54,7 @@ pub enum Msg {
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
+    Icloud(Box<crate::account::Reply<smooth_core::icloud::Calendar>>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),

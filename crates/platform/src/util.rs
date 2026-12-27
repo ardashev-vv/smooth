@@ -64,6 +64,14 @@ pub fn local_now() -> i64 {
     to_local(now())
 }
 
+/// Calendar display times are local even when a service revision stays the same.
+pub fn time_zone_key() -> Option<String> {
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: Windows fills the local structure during the call.
+    let result = unsafe { GetDynamicTimeZoneInformation(&mut zone) };
+    (result != u32::MAX).then(|| format!("{}:{}:{}:{}:{}", text(&zone.TimeZoneKeyName), zone.Bias, zone.StandardBias, zone.DaylightBias, zone.DynamicDaylightTimeDisabled))
+}
+
 pub fn reg_u32(root: HKEY, path: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4u32);
     unsafe { RegGetValueW(root, &HSTRING::from(path), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) }.is_ok().then_some(v)

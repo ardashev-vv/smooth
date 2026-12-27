@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`
+/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [height=720] [wall=picture.jpg] [accent=#rrggbb]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -68,7 +68,8 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let screen_h = val("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| (480.0..=4320.0).contains(h)).unwrap_or(1080.0);
+            let (w, h, px) = paint(&gfx, &st, &list, scale, screen_h)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -203,6 +204,52 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
+        "icloud" | "icloud-settings" | "icloud-edit" | "icloud-conflict" | "icloud-month" => {
+            use smooth_core::icloud::{Calendar, Key, Row, Status};
+            let mut calendar = Calendar::default();
+            let mut rows: Vec<_> = st
+                .events
+                .iter()
+                .enumerate()
+                .map(|(i, e)| Row {
+                    key: Key { href: format!("demo/{i}.ics"), uid: i.to_string(), etag: "\"v1\"".into() },
+                    event: e.clone(),
+                    state: if i == 0 { Status::ReadOnly } else { Status::Ready },
+                })
+                .collect();
+            let mut holiday = rows[1].clone();
+            holiday.key.href = "demo/birthday.ics".into();
+            holiday.event = Event { title: "Birthday".into(), place: String::new(), start: st.day.at(0), end: st.day.add(1).at(0), all_day: true };
+            rows.push(holiday);
+            if name == "icloud-month" {
+                st.month = true;
+                let mut other = rows[1].clone();
+                other.key.href = "demo/late.ics".into();
+                other.event.title = "Train to the airport".into();
+                other.event.start = st.day.at(21 * 60);
+                other.event.end = st.day.at(22 * 60);
+                rows.push(other);
+            }
+            calendar.replace(calendar.window(st.day), Some("demo".into()), rows);
+            if name == "icloud-conflict" {
+                let row = calendar.rows().into_iter().find(|r| r.state == Status::Ready)?;
+                calendar.change(&row, None, st.now, &|t| t).ok()?;
+                calendar.reject(&row.key);
+            }
+            st.cloud_rows = calendar.rows();
+            st.icloud = crate::account::Account::demo(calendar, "Family");
+            st.tab = Tab::Todo;
+            if name == "icloud-edit" {
+                let row = st.cloud_rows.iter().find(|r| r.state == Status::Ready && !r.event.all_day)?.clone();
+                st.edit_cloud_row(Some(Rc::new(row)));
+                st.field = Some(Field::CloudTitle);
+            }
+            if name == "icloud-settings" {
+                What::Settings(Page::Feeds)
+            } else {
+                What::Home
+            }
+        }
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -449,9 +496,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, screen_h: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: screen_h };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
@@ -483,6 +530,19 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         }
     })?;
     Ok((pw, ph, px))
+}
+
+#[test]
+fn a_connected_calendar_reserves_room_for_its_input_before_the_screen_clips_it() {
+    let mut st = demo(true, None, None);
+    for view in ["icloud", "icloud-month"] {
+        pick(&mut st, view).unwrap();
+        for h in [540.0, 600.0, 720.0, 900.0, 1080.0] {
+            let ctx = Ctx { apps: 10, monitor: 1, w: 1280.0, h };
+            let size = views::home::size(&st, ctx);
+            assert!(size.1 <= layout::popover(&st, ctx, rect(0.0, 0.0, 460.0, 0.0), size).h, "{view} at {h}");
+        }
+    }
 }
 
 /// A made-up day, so that every view has something to show.

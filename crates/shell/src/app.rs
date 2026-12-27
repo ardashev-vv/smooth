@@ -68,6 +68,7 @@ pub enum Tick {
     Rescan,
     Weather,
     Calendars,
+    Icloud,
     Github,
     Limits,
     Agents,
@@ -258,6 +259,8 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
+        st.icloud = crate::account::Account::load();
+        st.cloud_rows = st.icloud.data().rows();
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
@@ -355,6 +358,9 @@ impl App {
             a.at(t, now);
         }
         a.arrived();
+        if !a.st.icloud.selected().is_empty() {
+            a.after(Tick::Icloud, 1800);
+        }
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -659,6 +665,7 @@ impl App {
                     self.after(Tick::Weather, 30 * 60_000);
                 }
             }
+            Tick::Icloud => self.cloud_account(crate::account::Manage::Poll),
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
                 if !urls.is_empty() {
@@ -1106,6 +1113,20 @@ impl App {
             Msg::Towns(v) => {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
+            }
+            Msg::Icloud(reply) => {
+                let return_to_settings = st.icloud.prompting;
+                let delay = st.icloud.finish(*reply);
+                self.refresh_cloud();
+                if let Some(ms) = delay {
+                    self.later(Tick::Icloud, ms);
+                }
+                if self.st.icloud.fault.is_none() {
+                    self.cloud_day();
+                }
+                if return_to_settings && self.panel().is_none() {
+                    self.open(What::Settings(Page::Feeds), None, None);
+                }
             }
             Msg::Events(v) => {
                 st.events = v;
@@ -1712,6 +1733,8 @@ impl App {
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                self.st.cloud_page = 0;
+                self.cloud_day();
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
@@ -1761,6 +1784,7 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
+        self.st.icloud.confirm = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }

@@ -129,6 +129,21 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             rows
         }
+        Menu::CloudDelete(row) => vec![
+            i(QUESTION, &tr("Delete from {}?").replace("{}", "iCloud"), Act::None),
+            i(QUESTION, &row.event.title, Act::None),
+            i(QUESTION, &row.dates(), Act::None),
+            None,
+            bad(g::DELETE, tr("Delete"), Act::CloudRemove(row.clone())),
+            i(g::CLOSE, tr("Cancel"), Act::None),
+        ],
+        Menu::CloudReview(row) => vec![
+            i(QUESTION, &row.event.title, Act::None),
+            i(QUESTION, &row.dates(), Act::None),
+            None,
+            i(g::COPY, tr("Copy"), Act::CloudCopy(row.clone())),
+            i(g::SETTINGS, tr("Open settings"), Act::Open(What::Settings(Page::Feeds))),
+        ],
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![

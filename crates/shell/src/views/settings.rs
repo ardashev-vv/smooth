@@ -498,6 +498,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
             l.section(tr("Calendars"));
+            l.account(&st.icloud, tr("Calendar"), tr("Choose a writable iCloud calendar. No public link is needed."), Act::CloudAccount);
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
                 l.button(
                     &short_url(u),

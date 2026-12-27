@@ -12,6 +12,7 @@ name = "smooth"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 smooth-core.workspace = true
 smooth-motion.workspace = true
 smooth-compose.workspace = true

@@ -57,36 +57,82 @@ fn weeks(st: &State) -> usize {
     let start = first.week_start(st.cfg.general.week_starts_monday);
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
-fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
-    if n == 0 {
-        40.0
-    } else {
-        n.min(4) as f32 * 40.0
+/// Reserve whole rows and the calendar input before drawing any buttons. A short
+/// screen has fewer events per page, never a row whose controls overlap the next.
+struct Fit {
+    media: bool,
+    timer: bool,
+    list: f32,
+    lines: usize,
+    week: f32,
+    height: f32,
+}
+
+impl Fit {
+    fn for_panel(st: &State, limit: f32) -> Self {
+        let h = &st.cfg.home;
+        let count = if h.calendar { st.agenda_count(st.day) } else { 0 };
+        let mut f = Self { media: h.media && st.track.is_some(), timer: h.timer, list: if tab(st).is_some() { LIST } else { 0.0 }, lines: count.clamp(1, 4), week: 40.0, height: 0.0 };
+        let compact = h.calendar && !st.icloud.selected().is_empty();
+        let total = |f: &Self| {
+            let mut y = PAD + 50.0 + 12.0;
+            if f.media {
+                y += 126.0;
+            }
+            if f.timer {
+                y += 62.0;
+            }
+            if f.list > 0.0 {
+                y += 56.0 + f.list;
+            }
+            if h.calendar {
+                y += 34.0 + 22.0 + weeks(st) as f32 * f.week + 8.0 + f.lines as f32 * 40.0 + 8.0 + 40.0 + PAD;
+                if !compact {
+                    y -= 4.0;
+                }
+            }
+            y
+        };
+        if compact {
+            if total(&f) > limit && f.list > 0.0 {
+                f.list = 114.0;
+            }
+            if total(&f) > limit && st.month {
+                f.week = 32.0;
+            }
+            if total(&f) > limit && f.media {
+                f.media = false;
+            }
+            while total(&f) > limit && f.lines > 1 {
+                f.lines -= 1;
+            }
+            if total(&f) > limit {
+                f.timer = false;
+            }
+            if total(&f) > limit {
+                f.list = 0.0;
+            }
+        }
+        f.height = total(&f);
+        f
     }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let h = &st.cfg.home;
-    let mut y = PAD + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+    if st.icloud.remote() && st.edit_event.is_some() {
+        return (W, 322.0_f32.min(ctx.h - 24.0));
     }
-    if h.timer {
-        y += 52.0 + 10.0;
-    }
-    if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
-    }
-    if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
-    }
-    (W, y.min(ctx.h - 24.0))
+    let limit = crate::layout::popover(st, ctx, rect(0.0, 0.0, W, 0.0), (W, ctx.h)).h;
+    (W, Fit::for_panel(st, limit).height.min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    if st.icloud.remote() && st.edit_event.is_some() {
+        return edit_event(ui);
+    }
     let h = &st.cfg.home;
+    let fit = Fit::for_panel(st, ui.p.area().h);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
@@ -106,15 +152,15 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    if h.media && st.track.is_some() {
+    if fit.media {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
     }
-    if h.timer {
+    if fit.timer {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
     }
-    if let Some(on) = tab(st) {
+    if let Some(on) = tab(st).filter(|_| fit.list > 0.0) {
         let items: Vec<_> = tabs(st)
             .into_iter()
             .map(|t| {
@@ -128,7 +174,7 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        let mut list = a.cut_top(fit.list);
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
@@ -152,7 +198,7 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if h.calendar {
-        calendar(ui, a);
+        calendar(ui, a, &fit);
     }
 }
 
@@ -379,7 +425,60 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+fn edit_event(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let mut head = a.cut_top(30.0);
+    ui.p.icon(g::CALENDAR, head.cut_left(22.0), 17.0, c.accent);
+    head.cut_left(6.0);
+    ui.text(tr("Edit event"), head.cut_left(202.0), 16.0, 600, c.text);
+    ui.right(&format!("iCloud · {}", st.icloud.target().unwrap_or(tr("Not available"))), head, 12.5, 400, c.dim);
+    a.cut_top(10.0);
+    ui.field(a.cut_top(40.0), Field::CloudTitle, tr("Edit event"), Some(g::EDIT), 14.0);
+    a.cut_top(10.0);
+    for (mut r, (f, label)) in a.cut_top(66.0).columns(2, 10.0).into_iter().zip([(Field::CloudStart, tr("Event start")), (Field::CloudEnd, tr("Event end"))]) {
+        ui.text(label, r.cut_top(26.0).inset(3.0, 0.0), 12.5, 600, c.dim);
+        ui.field(r, f, label, None, 13.0);
+    }
+    a.cut_top(12.0);
+    let mut row = a.cut_bottom(38.0);
+    ui.button(row.cut_right(132.0), Some(g::CHECK), tr("Save"), Kind::Primary, Act::Submit(Field::CloudTitle));
+    row.cut_right(8.0);
+    ui.button(row.cut_right(128.0), None, tr("Cancel"), Kind::Normal, Act::CloudEdit(None));
+    let hint = format!("{}\n{}", tr("Use YYYY-MM-DD or YYYY-MM-DD HH:MM"), tr("All-day events end on the last day shown."));
+    ui.para(&hint, a.inset(3.0, 0.0), 12.0, c.dim);
+    if let Some(error) = st.event_error {
+        ui.text(error, a.cut_bottom(28.0).inset(3.0, 0.0), 12.0, 600, c.bad);
+    }
+}
+
+fn cloud_buttons(ui: &mut Ui, r: &mut Rect, row: &smooth_core::icloud::Row) {
+    use smooth_core::icloud::Status;
+    let id = || Some(row.key.href.clone());
+    let place = r.cut_right(32.0).center(26.0, 26.0);
+    let (glyph, label) = match row.state {
+        Status::Ready => {
+            let event = std::rc::Rc::new(row.clone());
+            let remove = ui.icon_button(place, g::CLOSE, tr("Delete"), Act::Open(What::Menu(Menu::CloudDelete(event.clone()))));
+            remove.target = id();
+            remove.detail = format!("{} · {}", row.event.title, row.dates());
+            let edit = ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::EDIT, tr("Edit event"), Act::CloudEdit(Some(event)));
+            edit.target = id();
+            edit.detail = format!("{} · {}", row.event.title, row.dates());
+            return;
+        }
+        Status::Pending => (g::CLOCK, tr("Pending changes")),
+        Status::Removing => (g::DELETE, tr("Pending changes")),
+        Status::Conflict => (g::OFFLINE, tr("Changes conflict")),
+        Status::ReadOnly => (g::LOCK, tr("Read only")),
+    };
+    let b = ui.icon_button(place, glyph, label, Act::Open(What::Menu(Menu::CloudReview(std::rc::Rc::new(row.clone())))));
+    b.target = id();
+    b.tip = Some(label.into());
+    b.detail = format!("{} · {}", row.event.title, row.dates());
+}
+
+fn calendar(ui: &mut Ui, mut a: Rect, fit: &Fit) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
@@ -389,6 +488,12 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
     if st.day != today {
         ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
+    }
+    let remote = st.icloud.remote();
+    let pages = if !st.icloud.selected().is_empty() { st.agenda_count(st.day).div_ceil(fit.lines) } else { 0 };
+    let page = st.cloud_page.min(pages.saturating_sub(1));
+    if pages > 1 {
+        ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, &format!("{}/{}", page + 1, pages), Kind::Normal, Act::CloudMore((page + 1) % pages)).tip = Some(tr("More events").into());
     }
     let title = smooth_core::i18n::month_year(st.day);
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
@@ -403,10 +508,10 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
     for week in 0..weeks(st) {
-        for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
+        for (i, r) in a.cut_top(fit.week).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
             let on = d == st.day;
-            let q = r.center(36.0, 36.0);
+            let q = r.center(36.0, fit.week - 4.0);
             if on {
                 ui.p.fill(q, 12.0, c.accent);
             } else if d == today {
@@ -420,28 +525,41 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
                 c.text
             };
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
+            let count = st.agenda_count(d).min(3);
+            for k in 0..count {
+                let n = count as f32;
                 ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
             }
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }
     }
     a.cut_top(8.0);
-    let list = st.agenda(st.day);
+    let skip = page * fit.lines;
+    let rows: Vec<_> = if remote { st.cloud_on(st.day).skip(skip).take(fit.lines).collect() } else { vec![] };
+    let list = if remote {
+        rows.iter().map(|r| (r.event.start, r.event.end, r.event.title.clone(), r.event.place.clone(), None)).collect()
+    } else if pages > 1 {
+        st.agenda(st.day).into_iter().skip(skip).take(fit.lines).collect()
+    } else {
+        st.agenda(st.day)
+    };
     if list.is_empty() {
-        ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
+        let empty = if remote && (!st.icloud.data().covers(st.day) || st.icloud.fault.is_some()) { st.icloud.status(|at| st.clock(minutes(at))) } else { tr("Nothing planned").into() };
+        ui.text(&empty, a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
     for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
-        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
+        let all_day = if remote { rows[i].event.all_day } else { end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0) };
         let past = if all_day { st.day < today } else { *end.max(start) < st.now };
         ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
         r.cut_left(18.0);
         let when = if all_day { tr("All day").to_string() } else { clock(minutes(*start), st.h24()) };
-        ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
-        if let Some(k) = own {
+        let label = (ui.p.measure(&when, 12.5, 600) + 10.0).max(62.0);
+        ui.text(&when, r.cut_left(label), 12.5, 600, c.dim);
+        if remote {
+            cloud_buttons(ui, &mut r, rows[i]);
+        } else if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
         }
         if i == 3 && list.len() > 4 {
@@ -453,7 +571,12 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
         }
     }
+    if pages > 1 && list.len() < fit.lines {
+        a.cut_top((fit.lines - list.len()) as f32 * 40.0);
+    }
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    let mut field = a.cut_top(40.0);
+    destination(ui, &mut field, &st.icloud, Act::CloudAccount(crate::account::Manage::Toggle));
+    ui.field(field, if remote { Field::CloudNew } else { Field::Agenda }, hint, Some(g::ADD), 13.0);
 }

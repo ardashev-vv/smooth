@@ -238,11 +238,23 @@ impl App {
 
             Act::Day(d) => {
                 self.st.day = d;
+                self.st.cloud_page = 0;
+                self.cloud_day();
                 self.dirty |= topic::VIEW;
             }
             Act::Month => {
                 self.st.month ^= true;
                 self.dirty |= topic::VIEW;
+            }
+            Act::CloudAccount(cmd) => self.cloud_account(cmd),
+            Act::CloudEdit(row) => self.start_event(row),
+            Act::CloudRemove(row) => self.save_event(&row, None),
+            Act::CloudCopy(row) => {
+                self.copy(&format!("{}\r\n{}", row.event.title, row.dates()));
+            }
+            Act::CloudMore(page) => {
+                self.st.cloud_page = page;
+                self.dirty |= topic::AGENDA;
             }
             Act::EventDelete(i) => {
                 if i < self.st.own.len() {
@@ -576,6 +588,7 @@ impl App {
                     self.set(|c| c.weather.town = Some(t));
                 }
             }
+            Field::CloudNew | Field::CloudTitle | Field::CloudStart | Field::CloudEnd => self.submit_event(f, &text),
             Field::Calendar => {
                 let url = text.replacen("webcal://", "https://", 1);
                 if url.starts_with("http://") {

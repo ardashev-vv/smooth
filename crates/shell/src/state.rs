@@ -63,6 +63,8 @@ pub enum Menu {
     StartApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
+    CloudDelete(Rc<smooth_core::icloud::Row>),
+    CloudReview(Rc<smooth_core::icloud::Row>),
     File(String),
     Bar,
     Power,
@@ -109,6 +111,10 @@ pub enum Field {
     Town,
     Github,
     Calendar,
+    CloudNew,
+    CloudTitle,
+    CloudStart,
+    CloudEnd,
     /// A file or address with limits.
     Limits,
     Name,
@@ -199,6 +205,11 @@ pub enum Act {
     Day(Date),
     Month,
     EventDelete(usize),
+    CloudAccount(crate::account::Manage),
+    CloudMore(usize),
+    CloudEdit(Option<Rc<smooth_core::icloud::Row>>),
+    CloudRemove(Rc<smooth_core::icloud::Row>),
+    CloudCopy(Rc<smooth_core::icloud::Row>),
     Field(Field),
     Submit(Field),
     Slide(Slide),
@@ -401,6 +412,11 @@ pub struct State {
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
+    pub icloud: crate::account::Account<smooth_core::icloud::Calendar>,
+    pub cloud_rows: Vec<smooth_core::icloud::Row>,
+    pub cloud_page: usize,
+    pub edit_event: Option<Rc<smooth_core::icloud::Row>>,
+    pub event_error: Option<&'static str>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
@@ -486,6 +502,11 @@ impl State {
             weather: None,
             towns: vec![],
             events: vec![],
+            icloud: Default::default(),
+            cloud_rows: vec![],
+            cloud_page: 0,
+            edit_event: None,
+            event_error: None,
             own: vec![],
             todos: vec![],
             stash: Default::default(),
@@ -636,12 +657,28 @@ impl State {
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
     }
+    pub fn cloud_on(&self, day: Date) -> impl Iterator<Item = &smooth_core::icloud::Row> {
+        let (a, b) = (day.at(0), day.add(1).at(0));
+        self.cloud_rows.iter().take_while(move |r| r.event.start < b).filter(move |r| r.event.end.max(r.event.start + 1) > a)
+    }
+    pub fn agenda_count(&self, day: Date) -> usize {
+        if self.icloud.remote() {
+            self.cloud_on(day).count()
+        } else {
+            self.agenda(day).len()
+        }
+    }
     /// The first event starting within the hour, own ones included.
     fn next_event(&self) -> Option<(i64, &str)> {
         let events = self.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.as_str()));
         // Without a time they are kept at midnight.
         let own = self.own.iter().filter(|e| minutes(e.start) != 0).map(|e| (e.start, e.title.as_str()));
-        events.chain(own).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
+        let cloud = self
+            .cloud_rows
+            .iter()
+            .filter(|r| self.icloud.remote() && !r.event.all_day && !matches!(r.state, smooth_core::icloud::Status::Removing | smooth_core::icloud::Status::Conflict))
+            .map(|r| (r.event.start, r.event.title.as_str()));
+        events.chain(own).chain(cloud).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
     }
     /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
     pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
@@ -664,6 +701,26 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_cloud_midnight_has_a_time_and_a_multiday_event_uses_the_exclusive_end() {
+        use smooth_core::icloud::{Calendar, Key, Row, Status};
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let d = Date::new(2026, 12, 31);
+        st.now = d.at(0) - 600;
+        st.icloud = crate::account::Account::demo(Calendar::default(), "Test");
+        let row = |id: &str, all_day, end| Row {
+            key: Key { href: id.into(), etag: "v1".into(), uid: id.into() },
+            state: Status::Ready,
+            event: Event { title: id.into(), start: d.at(0), end, all_day, place: String::new() },
+        };
+        st.cloud_rows = vec![row("Holiday", true, d.add(2).at(0)), row("Flight", false, d.at(60))];
+        assert_eq!(st.next_event(), Some((d.at(0), "Flight")));
+        assert_eq!(st.cloud_on(d).count(), 2);
+        assert_eq!(st.cloud_on(d.add(1)).count(), 1);
+        assert_eq!(st.cloud_on(d.add(2)).count(), 0);
+        assert!(st.own.is_empty());
+        assert!(st.agenda(d).is_empty());
+    }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

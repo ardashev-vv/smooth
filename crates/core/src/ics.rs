@@ -2,6 +2,8 @@
 use crate::date::{Date, DAY};
 use std::collections::HashSet;
 
+pub mod write;
+
 /// More than anybody has, but a file from the internet can say anything: that ten thousand things happen every day,
 /// say, with a novel for a title.
 const EVENTS: usize = 20_000;
@@ -11,7 +13,7 @@ const PLACE: usize = 1000;
 const STEPS: u32 = 2_000_000;
 const ZONE_STEPS: u32 = 400_000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Event {
     pub title: String,
     pub place: String,
@@ -28,11 +30,11 @@ struct Raw<'a> {
     /// By the clocks of its zone. The other times are local seconds.
     start: Option<(i64, bool, Option<&'a Zone>)>,
     end: Option<i64>,
-    length: Option<i64>,
+    length: Option<Duration>,
     rule: String,
     skip: Vec<i64>,
     /// Further days besides those of the rule.
-    more: Vec<i64>,
+    more: Vec<(i64, Option<&'a Zone>)>,
     recurrence_id: Option<i64>,
     uid: String,
     cancelled: bool,
@@ -110,8 +112,24 @@ impl Zone {
 fn zones(text: &str, hi: i64) -> Vec<Zone> {
     // UTC needs no description.
     let mut all = vec![Zone { name: "UTC".into(), changes: vec![] }];
+    let mut blocks = text.split("\nBEGIN:VTIMEZONE\n").skip(1).peekable();
+    if blocks.peek().is_none() {
+        return all;
+    }
+    // A meeting near the end of the window can run past a later clock change.
+    let extra = text
+        .lines()
+        .filter_map(|line| {
+            if !line.get(..8)?.eq_ignore_ascii_case("DURATION") {
+                return None;
+            }
+            let (_, _, value) = property(line)?;
+            Some(length(value)?.nominal)
+        })
+        .max()
+        .unwrap_or(0);
     let mut steps = ZONE_STEPS;
-    for block in text.split("\nBEGIN:VTIMEZONE\n").skip(1) {
+    for block in blocks {
         let block = block.split("\nEND:VTIMEZONE").next().unwrap_or("");
         let mut zone = Zone::default();
         // Standard time and summer time have a part each.
@@ -132,7 +150,7 @@ fn zones(text: &str, hi: i64) -> Vec<Zone> {
             // The clocks still show the old time when they change.
             let mut add = |t: i64| zone.changes.push((t - from, from, to));
             dates.iter().for_each(|d| add(d.0));
-            repeat(rule, start, i64::MIN, hi, &|u| u + from, &mut steps, &mut add);
+            repeat(rule, start, i64::MIN, hi + extra, &|u| u + from, &mut steps, &mut add);
         }
         zone.changes.sort();
         if !zone.changes.is_empty() {
@@ -156,11 +174,54 @@ fn stamp(v: &str, to_local: &dyn Fn(i64) -> i64) -> Option<(i64, bool)> {
     Some((if v.ends_with('Z') { to_local(t) } else { t }, false))
 }
 
-/// `PT1H30M`, `P2D`, `P1W` → seconds. Negative lengths and months are not lengths an event can have.
-fn length(v: &str) -> Option<i64> {
+fn valid_time(t: i64) -> bool {
+    (Date::new(1, 1, 1).at(0)..Date::new(10_000, 1, 1).at(0)).contains(&t)
+}
+
+/// Try the offsets on both sides of a clock change. A gap has no answer and a fold has two.
+fn utc(local: i64, here: &dyn Fn(i64) -> i64) -> Option<i64> {
+    valid_time(local).then_some(())?;
+    let mut result = None;
+    for probe in [local - DAY, local, local + DAY] {
+        let offset = here(probe).checked_sub(probe)?;
+        let t = local.checked_sub(offset)?;
+        if !valid_time(t) || here(t) != local {
+            continue;
+        }
+        if result.is_some_and(|first| first != t) {
+            return None;
+        }
+        result = Some(t);
+    }
+    result
+}
+
+/// A day can be 23 or 25 hours. Add days and weeks on the original clock,
+/// then the hours, minutes and seconds in UTC (RFC 5545, section 3.3.6).
+#[derive(Clone, Copy)]
+struct Duration {
+    nominal: i64,
+    exact: i64,
+}
+
+impl Duration {
+    fn total(self) -> i64 {
+        self.nominal + self.exact
+    }
+
+    fn end(self, wall: i64, resolve: impl FnOnce(i64) -> Option<i64>) -> Option<i64> {
+        let day = wall.checked_add(self.nominal)?;
+        valid_time(day).then_some(())?;
+        let end = resolve(day)?.checked_add(self.exact)?;
+        valid_time(end).then_some(end)
+    }
+}
+
+/// `PT1H30M`, `P2D`, `P1W`. Negative lengths and months are not lengths an event can have.
+fn length(v: &str) -> Option<Duration> {
     let v = v.trim();
     let v = v.strip_prefix('+').unwrap_or(v).strip_prefix('P')?;
-    let (mut total, mut num, mut time, mut any) = (0i64, String::new(), false, false);
+    let (mut total, mut nominal, mut num, mut time, mut any) = (0i64, 0, String::new(), false, false);
     for c in v.chars() {
         let k = match c {
             '0'..='9' => {
@@ -178,10 +239,13 @@ fn length(v: &str) -> Option<i64> {
             _ => return None,
         };
         total = total.checked_add(num.parse::<i64>().ok()?.checked_mul(k)?)?;
+        if !time {
+            nominal = total;
+        }
         num.clear();
         any = true;
     }
-    (any && num.is_empty()).then_some(total)
+    (any && num.is_empty() && total <= Date::new(10_000, 1, 1).at(0) - Date::new(1, 1, 1).at(0)).then_some(Duration { nominal, exact: total - nominal })
 }
 
 /// Everything touching `from..to` (days, `to` excluded). `to_local` turns UTC seconds into local ones.
@@ -221,7 +285,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             "RRULE" => r.rule = val.to_string(),
             "EXDATE" => r.skip.extend(val.split(',').filter_map(|v| local(params, v))),
             // It can be a time with a length. The length of the event has to do.
-            "RDATE" => r.more.extend(val.split(',').filter_map(|v| local(params, v.split('/').next()?))),
+            "RDATE" => r.more.extend(val.split(',').filter_map(|v| read(params, v.split('/').next()?).map(|(t, _, z)| (t, z)))),
             "RECURRENCE-ID" => r.recurrence_id = local(params, val),
             "UID" => r.uid = val.to_string(),
             "STATUS" => r.cancelled = val.eq_ignore_ascii_case("CANCELLED"),
@@ -237,25 +301,37 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             continue;
         }
         let start = here(first, zone);
-        let len = (r.end.or(r.length.map(|l| start + l)).unwrap_or(start + if all_day { DAY } else { 0 }) - start).max(0);
+        let duration = r.length.filter(|_| r.end.is_none());
+        let len = r.end.map(|end| end - start).or_else(|| duration.map(Duration::total)).unwrap_or(if all_day { DAY } else { 0 }).max(0);
         let mut starts = vec![];
+        let mut add = |t, z: Option<&Zone>| {
+            let s = here(t, z);
+            let end = duration.filter(|_| !all_day).and_then(|d| match z {
+                Some(z) => d.end(t, |wall| Some(z.utc(wall))).map(to_local),
+                None if d.exact != 0 => d.end(t, |wall| utc(wall, to_local)).map(to_local),
+                None => None,
+            });
+            starts.push((s, end.unwrap_or(s + len).max(s)));
+        };
         if r.rule.is_empty() || r.recurrence_id.is_some() {
-            starts.push(start);
+            add(first, zone);
         } else {
             // It repeats by the clocks of its zone. Those here may change on another day, so each one is translated by itself.
-            repeat(&r.rule, first, lo - len - APART, hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| starts.push(here(t, zone)));
+            repeat(&r.rule, first, lo - len - APART, hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| add(t, zone));
         }
-        starts.extend(&r.more);
-        starts.sort();
-        starts.dedup();
+        for &(t, z) in &r.more {
+            add(t, z);
+        }
+        starts.sort_by_key(|pair| pair.0);
+        starts.dedup_by_key(|pair| pair.0);
         let skip: HashSet<i64> = r.skip.iter().copied().collect();
-        for s in starts {
+        for (s, end) in starts {
             let gone = skip.contains(&s) || r.recurrence_id.is_none() && moved.contains(&(r.uid.as_str(), s));
-            if !gone && s < hi && (s + len > lo || s >= lo) {
+            if !gone && s < hi && (end > lo || s >= lo) {
                 if out.len() == EVENTS {
                     break;
                 }
-                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
+                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end, all_day });
             }
         }
     }
