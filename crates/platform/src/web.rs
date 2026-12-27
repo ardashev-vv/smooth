@@ -1,7 +1,7 @@
 //! Fetching documents, and new versions of the program.
 use std::ffi::c_void;
 use windows::core::*;
-use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Foundation::{E_BOUNDS, E_INVALIDARG};
 use windows::Win32::Networking::WinHttp::*;
 
 struct Handle(*mut c_void);
@@ -53,31 +53,85 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         // SAFETY: the host pointer lies inside wide, which outlives this block.
         let after = u.lpszHostName.0.offset_from(wide.as_ptr()) as usize + u.dwHostNameLength as usize;
         let path = HSTRING::from_wide(&request_path(&wide[after..]));
-        let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
-        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
-        WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
-        // No compression: with it, reading fails on some machines, and the documents are small.
-        let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
-        let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
-        WinHttpSendRequest(r.0, None, None, 0, 0, 0)?;
-        WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
-        let (mut code, mut n) = (0u32, 4u32);
-        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
+        let reply = send(&host, &path, Request::Download { port: u.nPort })?;
+        let code = reply.status;
         if code != 200 {
             return Err(Error::new(status(code), format!("HTTP {code}")));
         }
         let mut out = vec![];
+        reply.read(|chunk| {
+            out.extend_from_slice(chunk);
+            so_far(out.len());
+            Ok(out.len() <= limit)
+        })?;
+        Ok(out)
+    }
+}
+
+/// Only public downloads follow redirects. An authenticated call gets the redirect itself.
+pub(super) enum Request<'a> {
+    Download { port: u16 },
+    Authenticated { method: &'a str, headers: &'a [u16], body: &'a [u8] },
+}
+
+pub(super) struct Reply {
+    pub status: u32,
+    // Drop in this order, keeping the parent handles live through the last read.
+    request: Handle,
+    _connection: Handle,
+    _session: Handle,
+}
+
+pub(super) fn send(host: &HSTRING, path: &HSTRING, request: Request<'_>) -> Result<Reply> {
+    let (port, method, flags) = match request {
+        Request::Download { port } => (port, "GET", WINHTTP_FLAG_SECURE),
+        Request::Authenticated { method, .. } => (443, method, WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY),
+    };
+    // SAFETY: all handles are checked and owned. The strings and body stay live until
+    // WinHttpReceiveResponse returns or, on error, the request handle is closed.
+    unsafe {
+        let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
+        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
+        WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
+        // No compression: with it, reading fails on some machines, and the documents are small.
+        let c = Handle::new(WinHttpConnect(s.0, host, port, 0))?;
+        let r = Handle::new(WinHttpOpenRequest(c.0, &HSTRING::from(method), path, None, None, std::ptr::null(), flags))?;
+        match request {
+            Request::Download { .. } => WinHttpSendRequest(r.0, None, None, 0, 0, 0)?,
+            Request::Authenticated { headers, body, .. } => {
+                let disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+                WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&disabled.to_ne_bytes()))?;
+                let n = u32::try_from(body.len()).map_err(|_| E_BOUNDS)?;
+                let data = (!body.is_empty()).then_some(body.as_ptr().cast());
+                WinHttpSendRequest(r.0, (!headers.is_empty()).then_some(headers), data, n, n, 0)?;
+            }
+        }
+        WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
+        let (mut code, mut n) = (0u32, 4u32);
+        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
+        Ok(Reply { status: code, request: r, _connection: c, _session: s })
+    }
+}
+
+impl Reply {
+    pub(super) fn header(&self, key: u32) -> Option<String> {
+        let mut data = [0u16; 8192];
+        let mut n = size_of_val(&data) as u32;
+        // SAFETY: WinHTTP takes and returns the length in bytes, excluding the trailing NUL on success.
+        unsafe { WinHttpQueryHeaders(self.request.0, key, None, Some(data.as_mut_ptr().cast()), &mut n, std::ptr::null_mut()).ok()? };
+        String::from_utf16(&data[..n as usize / 2]).ok()
+    }
+
+    pub(super) fn read(&self, mut consume: impl FnMut(&[u8]) -> Result<bool>) -> Result<()> {
         let mut b = [0u8; 16384];
         loop {
             let mut n = 0;
-            WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
-            if n == 0 || out.len() > limit {
-                break;
+            // SAFETY: this synchronous request writes at most b.len() bytes.
+            unsafe { WinHttpReadData(self.request.0, b.as_mut_ptr().cast(), b.len() as u32, &mut n)? };
+            if n == 0 || !consume(&b[..n as usize])? {
+                return Ok(());
             }
-            out.extend_from_slice(&b[..n as usize]);
-            so_far(out.len());
         }
-        Ok(out)
     }
 }
 

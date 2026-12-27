@@ -27,6 +27,7 @@ pub enum Grab {
         slot: Slot,
         place: Place,
         label: String,
+        target: Option<String>,
         button: Button,
         x: f32,
         y: f32,
@@ -393,7 +394,7 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), target: spot.target.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
             }
         };
     }
@@ -431,13 +432,13 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, target, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label {
+                if hit != Some((slot, Some(place))) || spot.label != label || spot.target != target {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };

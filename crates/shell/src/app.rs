@@ -751,7 +751,7 @@ impl App {
             }
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
-                if self.st.cfg.feeds.clipboard {
+                if self.st.cfg.feeds.clipboard && !crate::account::asking() {
                     let _ = self.to.clips.send(());
                 }
             }
@@ -1016,7 +1016,11 @@ impl App {
                 }
                 self.dirty |= topic::STATS;
             }
-            Msg::Copied(c) => self.copied(c),
+            Msg::Copied(c) => {
+                if !crate::account::asking() {
+                    self.copied(c)
+                }
+            }
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {

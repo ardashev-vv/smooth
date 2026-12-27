@@ -88,6 +88,61 @@ struct List<'u, 'a, 'p> {
 type Pick<'x> = (&'x str, bool, Change);
 
 impl List<'_, '_, '_> {
+    fn account<T: crate::account::Source>(&mut self, account: &crate::account::Account<T>, kind: &str, hint: &str, action: fn(crate::account::Manage) -> Act) {
+        use crate::account::Manage;
+        use smooth_core::connected::Fault;
+        let status = account.status(|at| self.ui.st.clock(minutes(at)));
+        let online = account.connected();
+        let pending = account.data().pending() != 0;
+        let locked = account.fault == Some(Fault::Locked);
+        if account.busy || locked {
+            self.row(T::NAME, &status, 0.0);
+            if account.busy {
+                return;
+            }
+        } else if online && !matches!(account.fault, Some(Fault::SignIn | Fault::AccountChanged)) {
+            self.button(T::NAME, &status, tr("Sync now"), action(Manage::Refresh));
+        } else {
+            self.button(T::NAME, &status, tr("Connect"), action(Manage::Connect));
+            self.note(hint);
+            if !online {
+                return;
+            }
+        }
+        if let Some(what) = &account.confirm {
+            let question = if what == &Manage::Discard { tr("Discard pending changes?").to_string() } else { tr("Disconnect {}?").replace("{}", T::NAME) };
+            self.button(&question, "", tr("Confirm"), action(Manage::Confirm));
+            self.button(T::NAME, "", tr("Cancel"), action(Manage::Cancel));
+            return;
+        }
+        if online {
+            if pending {
+                self.button(tr("Pending changes"), &account.data().pending().to_string(), tr("Discard"), action(Manage::Discard));
+                self.note(tr("Change the destination after syncing pending changes."));
+            } else {
+                if !account.selected().is_empty() {
+                    self.button(kind, account.target().unwrap_or(tr("Not available")), if account.choosing { tr("Cancel") } else { tr("Change") }, action(Manage::Choose));
+                }
+                if account.choosing || account.selected().is_empty() {
+                    if account.groups().is_empty() {
+                        self.note(tr(T::UNAVAILABLE))
+                    }
+                    for group in account.groups() {
+                        self.button(&group.name, kind, tr("Choose"), action(Manage::Select(group.id.clone())));
+                        if !self.dry {
+                            if let Some(spot) = self.ui.out.spots.last_mut() {
+                                spot.target = Some(group.id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !pending {
+            self.button(T::NAME, "", tr("Disconnect"), action(Manage::Disconnect));
+        }
+    }
+
     fn section(&mut self, s: &str) {
         self.a.cut_top(8.0);
         let r = self.a.cut_top(28.0);
@@ -429,6 +484,8 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }
         Page::Feeds => {
+            l.section(tr("Sync"));
+            l.note(tr("Sync is optional. Only changes in a connected list or calendar are sent to its provider."));
             l.section(tr("Weather"));
             match &cfg.weather.town {
                 Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
@@ -459,10 +516,11 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
-            l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
+            l.note(tr("No tracking. Accounts are optional."));
             l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
+            l.note(tr("Sync is optional. Only changes in a connected list or calendar are sent to its provider."));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }

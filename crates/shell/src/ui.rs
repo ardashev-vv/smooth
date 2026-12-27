@@ -107,6 +107,8 @@ pub struct Spot {
     pub alt: Act,
     /// For screen readers.
     pub label: String,
+    /// Two identical buttons can trade places while a list refreshes.
+    pub target: Option<String>,
     /// What it shows at the moment, also for them; may change while the button is held.
     pub detail: String,
     pub role: Role,
@@ -229,6 +231,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             act,
             alt: Act::None,
             label: label.into(),
+            target: None,
             detail: String::new(),
             role: Role::Button,
             glow: Some(glow),

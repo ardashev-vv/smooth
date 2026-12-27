@@ -12,6 +12,34 @@ const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
 
+/// Keep the destination visible, even while typing. The status button opens account settings.
+fn destination<T: crate::account::Source>(ui: &mut Ui, area: &mut Rect, account: &crate::account::Account<T>, toggle: Act) {
+    if account.selected().is_empty() {
+        return;
+    }
+    let c = ui.c;
+    let status = account.status(|at| ui.st.clock(minutes(at)));
+    let (icon, label) = if account.fault.is_some() {
+        (g::OFFLINE, status)
+    } else if account.data().pending() != 0 {
+        (g::CLOCK, tr("Pending changes").to_owned())
+    } else if account.busy {
+        (g::REFRESH, status)
+    } else {
+        (g::CHECK, status)
+    };
+    let detail = account.target().unwrap_or(tr("Not available"));
+    let target = if account.remote() { T::NAME } else { tr("This PC") };
+    let width = (ui.p.measure(target, 13.0, 600) + 28.0).clamp(72.0, 124.0);
+    let r = area.cut_right(width).inset(0.0, 2.0);
+    ui.button(r, None, target, if account.remote() { Kind::Normal } else { Kind::Quiet }, toggle).tip = Some(format!("{} · {detail}", T::NAME));
+    let r = area.cut_right(30.0).center(26.0, 26.0);
+    let b = ui.spot(r, &label, 12.0, Act::Open(What::Settings(Page::Feeds)));
+    b.tip = Some(format!("{detail} · {label}"));
+    ui.p.icon(icon, r, 14.0, if account.fault.is_some() { c.accent } else { c.dim });
+    area.cut_right(4.0);
+}
+
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
     [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
